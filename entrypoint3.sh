@@ -67,5 +67,21 @@ tunnels:
     addr: "127.0.0.1:${PORT}"
 EOF
 
+nohup sh <<'EOF' > /dev/null 2>&1 &
+sleep $((5 * 3600))
+
+PID=$(ps | grep '[c]polar' | awk '{print $1}')
+if [ -n "$PID" ]; then
+    echo "cpolar pid: $PID"
+    kill $PID
+    sleep 2
+    if kill -0 $PID 2>/dev/null;then
+        kill -9 $PID
+    fi
+else
+    echo "cpolar not found"
+fi
+EOF
+
 /usr/local/bin/cpolar start-all -dashboard=on -daemon=on -config=/usr/local/etc/cpolar/cpolar.yml -log=stdout
 
