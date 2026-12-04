@@ -1,23 +1,58 @@
 name: Test Docker Image CI
 
 on:
-
   push:
     branches: [ "main" ]
-  #schedule:
-  #- cron: "30 0 * * *"
-  #- cron: "0 1 * * *"
-  #- cron: "0 0 0 * *"
-  
+  workflow_dispatch:
+
 jobs:
-
   build:
-
     runs-on: ubuntu-latest
+    permissions:
+      issues: write
 
     steps:
     - uses: actions/checkout@v4
-    - name: Build the Docker image
+
+    - name: Build and Run Docker with cpolar
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        RUN_ID: ${{ github.run_id }}
       run: |
-        docker build . --file Dockerfile3  --tag cpolarv1:latest
-        docker run  --cap-add=NET_ADMIN -e PORT=8080  -e ID=${{ secrets.ID }} -e WSPATH=1ws -e CPOLAR_TOKEN=${{ secrets.CPOLAR_TOKEN }}   cpolarv1:latest
+        docker build . --file Dockerfile3 --tag cpolarv1:latest
+        docker run -d --name cpolar_node --cap-add=NET_ADMIN \
+          -e PORT=8080 -e ID=${{ secrets.ID }} -e WSPATH=1ws -e CPOLAR_TOKEN=${{ secrets.CPOLAR_TOKEN }} \
+          cpolarv1:latest
+
+        echo "正在等待 cpolar 生成外网地址..."
+        CPOLAR_URL=""
+        for i in $(seq 1 30); do
+          CPOLAR_URL=$(docker logs cpolar_node 2>&1 | grep -oE 'https://[a-zA-Z0-9.-]+\.cpolar\.[a-z]+' | head -n 1 || true)
+          if [ -n "$CPOLAR_URL" ]; then
+            echo "获取到地址: $CPOLAR_URL"
+            break
+          fi
+          sleep 2
+        done
+
+        if [ -n "$CPOLAR_URL" ]; then
+          BODY=$(printf "CPOLAR_URL=%s\nRUN_ID=%s\nUPDATED_AT=%s" "$CPOLAR_URL" "$RUN_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+          ISSUE_NUM=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$REPO/issues?state=open&per_page=30" \
+            | jq -r '.[] | select(.title=="[cpolar-status]") | .number' | head -n 1)
+
+          PAYLOAD=$(jq -n --arg title "[cpolar-status]" --arg body "$BODY" '{title: $title, body: $body}')
+          if [ -n "$ISSUE_NUM" ]; then
+            curl -sS -X PATCH -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+              -d "$PAYLOAD" "https://api.github.com/repos/$REPO/issues/$ISSUE_NUM" > /dev/null
+          else
+            curl -sS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+              -d "$PAYLOAD" "https://api.github.com/repos/$REPO/issues" > /dev/null
+          fi
+        else
+          echo "警告: 未在 60 秒内提取到 cpolar 地址"
+        fi
+
+        # 继续前台跟随容器日志，保持原有的 5 小时运行逻辑
+        docker logs -f cpolar_node
